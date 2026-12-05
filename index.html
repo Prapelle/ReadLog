@@ -713,7 +713,7 @@ var app = {};
   var HOME_LIMIT = 5;
   var books = migrate(load());
   var showAllReading = false;
-  save();
+  save.warned = true; save(); save.warned = false;
 
   function load(){
     try{
@@ -1285,7 +1285,7 @@ var app = {};
     reader.onload = function(){
       var img = new Image();
       img.onload = function(){
-        var maxDim = 640;
+        var maxDim = 320;
         var w = img.width, h = img.height;
         if(w > maxDim || h > maxDim){
           if(w >= h){ h = Math.round(h * maxDim / w); w = maxDim; }
@@ -1298,7 +1298,7 @@ var app = {};
         ctx.drawImage(img, 0, 0, w, h);
         var dataUrl;
         try{
-          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.75);
         }catch(err){
           dataUrl = reader.result;
         }
@@ -1402,6 +1402,39 @@ var app = {};
   app.mergeIncoming = mergeIncoming;
   app.save = save;
   app.renderAll = renderAll;
+  // Shrink oversized base64 covers already stored (keeps localStorage under
+  // its ~5MB quota). Calls onChanged(book) for each book that was reduced.
+  app.shrinkCovers = function(onChanged){
+    var big = books.filter(function(b){
+      return b.coverImage && b.coverImage.indexOf('data:image') === 0 && b.coverImage.length > 40000;
+    });
+    if(!big.length) return;
+    var pending = big.length;
+    big.forEach(function(b){
+      var img = new Image();
+      var done = function(){
+        if(--pending === 0){ save(); renderAll(); }
+      };
+      img.onload = function(){
+        var max = 320, w = img.width, h = img.height;
+        if(w > max || h > max){
+          if(w >= h){ h = Math.round(h*max/w); w = max; } else { w = Math.round(w*max/h); h = max; }
+        }
+        try{
+          var c = document.createElement('canvas'); c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          var out = c.toDataURL('image/jpeg', 0.75);
+          if(out.length < b.coverImage.length){
+            b.coverImage = out;
+            if(onChanged) onChanged(b);
+          }
+        }catch(e){}
+        done();
+      };
+      img.onerror = done;
+      img.src = b.coverImage;
+    });
+  };
   app.resetShowAll = function(){ showAllReading = false; };
 
   /* ---------- data transfer (export / import) ---------- */
@@ -1462,6 +1495,7 @@ var app = {};
   // browser, home-screen app) and then synced up to the cloud as if real.
 
   renderAll();
+  app.shrinkCovers();
 })();
 
 // ---------- cloud sync (Firebase), loaded independently ----------
@@ -1580,6 +1614,7 @@ var app = {};
             localOnly.forEach(cloudSetBook);
           }
           app.save();
+          app.shrinkCovers(cloudSetBook);
           app.resetShowAll();
           app.renderAll();
         }
