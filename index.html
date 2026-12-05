@@ -727,6 +727,10 @@ var app = {};
       return true;
     }catch(e){
       console.error('save failed', e);
+      if(!save.warned){
+        save.warned = true;
+        alert('บันทึกในเครื่องไม่สำเร็จ (พื้นที่เต็ม อาจเพราะรูปปกขนาดใหญ่) ข้อมูลล่าสุดอาจไม่ถูกเก็บ ลองใช้ลิงก์ URL รูปแทนการอัปโหลด');
+      }
       return false;
     }
   }
@@ -1454,14 +1458,8 @@ var app = {};
   });
 
   /* ---------- seed & init ---------- */
-  if(books.length === 0){
-    books = [
-      { id: uid(), title: "เจ้าชายน้อย", coverImage: "", progressUnit: "บท", progressValue: 7, status: "reading", rating: 0, tags: ["นิยาย","แปล"], summary: "หนังสือแปลที่อ่านง่าย เหมาะเก็บไว้อ่านซ้ำ ข้อมูลเพิ่มเติม https://www.goodreads.com/book/show/157993", updatedAt: new Date(Date.now() - 1000*60*60*3).toISOString() },
-      { id: uid(), title: "บ้านเล็กในป่าใหญ่", coverImage: "", progressUnit: "เล่ม", progressValue: 2, status: "reading", rating: 0, tags: ["ครอบครัว"], updatedAt: new Date(Date.now() - 1000*60*60*24*2).toISOString() },
-      { id: uid(), title: "แม่น้ำสายที่สาม", coverImage: "", progressUnit: "บท", progressValue: 0, status: "finished", rating: 4, tags: ["สั้น","แนะนำ"], updatedAt: new Date(Date.now() - 1000*60*60*24*10).toISOString() }
-    ];
-    save();
-  }
+  // No sample books: they used to be re-created in any empty storage (new
+  // browser, home-screen app) and then synced up to the cloud as if real.
 
   renderAll();
 })();
