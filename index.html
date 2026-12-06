@@ -323,7 +323,9 @@
     box-shadow:0 8px 20px rgba(46,82,64,.4);
     display:flex; align-items:center; justify-content:center;
     z-index:12;
+    -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; touch-action:manipulation;
   }
+  .fab.revealed{ box-shadow:0 0 0 3px var(--gold), 0 8px 20px rgba(46,82,64,.4); }
   .fab:active{ transform:scale(.94); }
 
   /* ---- overlay / modal ---- */
@@ -1009,6 +1011,33 @@ var app = {};
   var sortPrefs = { reading:'recent', history:'recent', library:'recent' };
   var tagFilters = { reading:null, history:null, library:null };
   var showPaused = false;
+  // Books tagged "H" are kept out of every list, count and tag pill unless
+  // private mode is switched on (hold the + button for 5 seconds). This only
+  // hides them on screen; the data is still saved, synced and exported.
+  var HIDDEN_TAG = 'h';
+  var revealHidden = false;
+  var leftAt = 0;
+  function isHiddenBook(b){
+    return (b.tags || []).some(function(t){ return String(t).trim().toLowerCase() === HIDDEN_TAG; });
+  }
+  function isVisibleBook(b){ return revealHidden || !isHiddenBook(b); }
+  // Private mode switches itself off after the app has been in the background
+  // for more than 30 seconds.
+  function checkRehide(){
+    if(revealHidden && leftAt && Date.now() - leftAt > 30000) setReveal(false);
+    leftAt = 0;
+  }
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'hidden') leftAt = Date.now();
+  });
+  function setReveal(on){
+    revealHidden = on;
+    var fabEl = document.getElementById('addFab');
+    if(fabEl) fabEl.classList.toggle('revealed', on);
+    releasePlaces();
+    renderAll();
+    if(on) maybeOpenContinueConfirm();
+  }
   // Books edited this session keep their place in the list (sorted by their
   // previous update time) until the person searches, re-sorts or switches
   // tab, so saving doesn't make the card jump away from where it was.
@@ -1029,6 +1058,7 @@ var app = {};
   function filterSort(status, query, sortKey, tag){
     query = (query || "").trim().toLowerCase();
     return books
+      .filter(isVisibleBook)
       .filter(function(b){ return bucketOf(b) === status; })
       .filter(function(b){
         if(!tag) return true;
@@ -1057,7 +1087,7 @@ var app = {};
     var el = document.getElementById(view + 'TagFilter');
     var counts = {};
     books.forEach(function(b){
-      if(bucketOf(b) !== status) return;
+      if(!isVisibleBook(b) || bucketOf(b) !== status) return;
       (b.tags || []).forEach(function(t){ counts[t] = (counts[t] || 0) + 1; });
     });
     var names = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a] || a.localeCompare(b, 'th'); });
@@ -1094,7 +1124,7 @@ var app = {};
     var query = document.getElementById('readingSearch').value;
     var container = document.getElementById('readingCards');
     var toggleBtn = document.getElementById('toggleAllBtn');
-    var pausedCount = books.filter(function(b){ return bucketOf(b) === 'paused'; }).length;
+    var pausedCount = books.filter(function(b){ return isVisibleBook(b) && bucketOf(b) === 'paused'; }).length;
     if(pausedCount === 0) showPaused = false;
     var statusKey = showPaused ? 'paused' : 'reading';
     var tagCount = renderTagFilter('reading', statusKey);
@@ -1234,11 +1264,13 @@ var app = {};
     } else if(storedPending){ localStorage.removeItem('readlogPending'); }
   }catch(e){}
   function maybeOpenContinueConfirm(){
+    checkRehide();
     if(!pendingContinue) return;
     if(Date.now() - pendingContinue.setAt < 800) return;
     if(document.getElementById('continueConfirmOverlay').classList.contains('open')) return;
     var book = books.find(function(b){ return b.id === pendingContinue.id; });
     if(!book){ clearPending(); return; }
+    if(!isVisibleBook(book)) return; // stays pending until private mode is on again
     document.getElementById('continueConfirmBookTitle').textContent = book.title;
     document.getElementById('continueConfirmValue').value = 1;
     document.getElementById('continueConfirmOverlay').classList.add('open');
@@ -1436,7 +1468,27 @@ var app = {};
   }
   function closeAdd(){ addOverlay.classList.remove('open'); }
 
-  document.getElementById('addFab').addEventListener('click', openAdd);
+  (function(){
+    var fab = document.getElementById('addFab');
+    var holdTimer = null, held = false;
+    function startHold(){
+      held = false;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(function(){
+        held = true;
+        setReveal(!revealHidden);
+        try{ if(navigator.vibrate) navigator.vibrate(revealHidden ? [40, 60, 40] : 60); }catch(e){}
+      }, 5000);
+    }
+    function endHold(){ clearTimeout(holdTimer); }
+    fab.addEventListener('pointerdown', startHold);
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function(t){ fab.addEventListener(t, endHold); });
+    fab.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+    fab.addEventListener('click', function(e){
+      if(held){ held = false; e.preventDefault(); return; }
+      openAdd();
+    });
+  })();
   document.getElementById('addCancel').addEventListener('click', closeAdd);
   addOverlay.addEventListener('click', function(e){ if(e.target === addOverlay) closeAdd(); });
   document.getElementById('addSummary').addEventListener('input', function(){
