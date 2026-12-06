@@ -975,6 +975,13 @@ var app = {};
   var sortPrefs = { reading:'recent', history:'recent' };
   var tagFilters = { reading:null, history:null };
   var showPaused = false;
+  // Books edited this session keep their place in the list (sorted by their
+  // previous update time) until the person searches, re-sorts or switches
+  // tab, so saving doesn't make the card jump away from where it was.
+  var stickyStamp = {};
+  function keepPlace(book){ if(!stickyStamp[book.id]) stickyStamp[book.id] = book.updatedAt; }
+  function sortTime(b){ return stickyStamp[b.id] || b.updatedAt; }
+  function releasePlaces(){ stickyStamp = {}; }
   try{
     var sp = JSON.parse(localStorage.getItem('readlogSort') || '{}');
     if(sp.reading) sortPrefs.reading = sp.reading;
@@ -1000,13 +1007,13 @@ var app = {};
       .sort(function(a,b){
         var fa = a.favorite ? 1 : 0, fb = b.favorite ? 1 : 0;
         if(fa !== fb) return fb - fa;
-        if(sortKey === 'oldest') return new Date(a.updatedAt) - new Date(b.updatedAt);
+        if(sortKey === 'oldest') return new Date(sortTime(a)) - new Date(sortTime(b));
         if(sortKey === 'title') return a.title.localeCompare(b.title, 'th');
         if(sortKey === 'rating'){
           var d = (b.rating||0) - (a.rating||0);
           if(d) return d;
         }
-        return new Date(b.updatedAt) - new Date(a.updatedAt);
+        return new Date(sortTime(b)) - new Date(sortTime(a));
       });
   }
 
@@ -1110,7 +1117,7 @@ var app = {};
     });
   }
   document.querySelectorAll('.nav-btn').forEach(function(btn){
-    btn.addEventListener('click', function(){ switchView(btn.dataset.view); });
+    btn.addEventListener('click', function(){ releasePlaces(); switchView(btn.dataset.view); renderAll(); });
   });
 
   document.getElementById('toggleAllBtn').addEventListener('click', function(){
@@ -1118,10 +1125,11 @@ var app = {};
     renderReading();
   });
 
-  document.getElementById('readingSearch').addEventListener('input', renderReading);
-  document.getElementById('historySearch').addEventListener('input', renderHistory);
+  document.getElementById('readingSearch').addEventListener('input', function(){ releasePlaces(); renderReading(); });
+  document.getElementById('historySearch').addEventListener('input', function(){ releasePlaces(); renderHistory(); });
   ['reading','history'].forEach(function(view){
     document.getElementById(view + 'Sort').addEventListener('change', function(){
+      releasePlaces();
       sortPrefs[view] = this.value;
       saveSortPrefs();
       renderAll();
@@ -1211,10 +1219,10 @@ var app = {};
       book.progressValue = newValue;
       book.continueLink = nextLink;
       book.continueLinkAtValue = newValue;
+      keepPlace(book);
       book.updatedAt = nowISO();
       save();
       cloud.setBook(book);
-      showAllReading = false;
       renderAll();
     }
     document.getElementById('continueConfirmOverlay').classList.remove('open');
@@ -1572,6 +1580,7 @@ var app = {};
     var statusBtn = document.querySelector('#editStatus button.active');
     var newCoverUrl = document.getElementById('editCoverUrl').value.trim();
 
+    var statusBefore = book.status;
     book.title = title;
     book.progressUnit = editUnitVal;
     book.progressValue = parseInt(document.getElementById('editValue').value, 10) || 0;
@@ -1587,6 +1596,7 @@ var app = {};
       book.continueLinkAtValue = book.progressValue;
     }
 
+    if(book.status === statusBefore) keepPlace(book);
     book.updatedAt = nowISO();
 
     save();
