@@ -133,6 +133,27 @@
   }
   .search-bar input::placeholder{ color:#B4AF9E; }
 
+  .filter-row{ display:flex; align-items:center; gap:8px; margin:-6px 0 10px; }
+  .sort-select{
+    appearance:none; -webkit-appearance:none;
+    border:1px solid var(--line); background:var(--surface); color:var(--ink);
+    border-radius:999px; padding:7px 14px; font-size:.8rem; font-family:inherit;
+  }
+  .pill-btn{
+    border:1px solid var(--line); background:var(--surface); color:var(--ink-soft);
+    border-radius:999px; padding:7px 14px; font-size:.8rem; font-family:inherit; cursor:pointer;
+    white-space:nowrap;
+  }
+  .pill-btn.active{ background:var(--green); border-color:var(--green); color:#fff; }
+  .tag-filter{ display:flex; gap:6px; overflow-x:auto; margin:0 0 12px; padding-bottom:2px; scrollbar-width:none; }
+  .tag-filter::-webkit-scrollbar{ display:none; }
+  .tag-filter:empty{ display:none; }
+  .tag-pill{
+    flex:none; border:1px solid var(--line); background:var(--surface); color:var(--green-dark);
+    border-radius:999px; padding:5px 12px; font-size:.76rem; font-weight:700; font-family:inherit; cursor:pointer;
+  }
+  .tag-pill.active{ background:var(--green); border-color:var(--green); color:#fff; }
+
   /* ---- cards ---- */
   .cards{ display:flex; flex-direction:column; gap:12px; }
 
@@ -457,6 +478,15 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input type="text" id="readingSearch" placeholder="ค้นหาหนังสือหรือแท็ก...">
     </div>
+    <div class="filter-row">
+      <select class="sort-select" id="readingSort" aria-label="เรียงลำดับ">
+        <option value="recent">อัปเดตล่าสุด</option>
+        <option value="oldest">อัปเดตนานสุด</option>
+        <option value="title">ชื่อ ก-ฮ</option>
+      </select>
+      <button type="button" class="pill-btn" id="pausedToggle" hidden></button>
+    </div>
+    <div class="tag-filter" id="readingTagFilter"></div>
     <div class="cards" id="readingCards"></div>
     <button class="see-all" id="toggleAllBtn" hidden></button>
   </main>
@@ -468,6 +498,15 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input type="text" id="historySearch" placeholder="ค้นหาหนังสือหรือแท็ก...">
     </div>
+    <div class="filter-row">
+      <select class="sort-select" id="historySort" aria-label="เรียงลำดับ">
+        <option value="recent">อัปเดตล่าสุด</option>
+        <option value="oldest">อัปเดตนานสุด</option>
+        <option value="rating">คะแนนสูงสุด</option>
+        <option value="title">ชื่อ ก-ฮ</option>
+      </select>
+    </div>
+    <div class="tag-filter" id="historyTagFilter"></div>
     <div class="cards" id="historyCards"></div>
   </main>
 
@@ -594,6 +633,7 @@
         <label>สถานะ</label>
         <div class="segmented" id="editStatus">
           <button type="button" data-status="reading">กำลังอ่าน</button>
+          <button type="button" data-status="paused">พักไว้</button>
           <button type="button" data-status="finished">อ่านจบ</button>
         </div>
       </div>
@@ -874,7 +914,7 @@ var app = {};
     if(!tags || !tags.length) return "";
     var show = tags.slice(0,2);
     var extra = tags.length - show.length;
-    var html = show.map(function(t){ return '<span class="tag-chip">#'+ escapeHTML(t) +'</span>'; }).join('');
+    var html = show.map(function(t){ return '<span class="tag-chip" data-tag="'+ escapeAttr(t) +'">#'+ escapeHTML(t) +'</span>'; }).join('');
     if(extra > 0) html += '<span class="tag-chip">+'+ extra +'</span>';
     return '<div class="tag-chips">'+ html +'</div>';
   }
@@ -911,10 +951,26 @@ var app = {};
     );
   }
 
-  function filterSort(status, query){
+  var sortPrefs = { reading:'recent', history:'recent' };
+  var tagFilters = { reading:null, history:null };
+  var showPaused = false;
+  try{
+    var sp = JSON.parse(localStorage.getItem('readlogSort') || '{}');
+    if(sp.reading) sortPrefs.reading = sp.reading;
+    if(sp.history) sortPrefs.history = sp.history;
+  }catch(e){}
+  function saveSortPrefs(){
+    try{ localStorage.setItem('readlogSort', JSON.stringify(sortPrefs)); }catch(e){}
+  }
+
+  function filterSort(status, query, sortKey, tag){
     query = (query || "").trim().toLowerCase();
     return books
       .filter(function(b){ return b.status === status; })
+      .filter(function(b){
+        if(!tag) return true;
+        return (b.tags || []).indexOf(tag) !== -1;
+      })
       .filter(function(b){
         if(!query) return true;
         if(b.title.toLowerCase().indexOf(query) !== -1) return true;
@@ -923,8 +979,34 @@ var app = {};
       .sort(function(a,b){
         var fa = a.favorite ? 1 : 0, fb = b.favorite ? 1 : 0;
         if(fa !== fb) return fb - fa;
+        if(sortKey === 'oldest') return new Date(a.updatedAt) - new Date(b.updatedAt);
+        if(sortKey === 'title') return a.title.localeCompare(b.title, 'th');
+        if(sortKey === 'rating'){
+          var d = (b.rating||0) - (a.rating||0);
+          if(d) return d;
+        }
         return new Date(b.updatedAt) - new Date(a.updatedAt);
       });
+  }
+
+  // Tag pills for the current status list; tapping one filters to that tag.
+  function renderTagFilter(view, status){
+    var el = document.getElementById(view + 'TagFilter');
+    var counts = {};
+    books.forEach(function(b){
+      if(b.status !== status) return;
+      (b.tags || []).forEach(function(t){ counts[t] = (counts[t] || 0) + 1; });
+    });
+    var names = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a] || a.localeCompare(b, 'th'); });
+    if(tagFilters[view] && !counts[tagFilters[view]]) tagFilters[view] = null;
+    el.innerHTML = names.map(function(t){
+      return '<button type="button" class="tag-pill' + (tagFilters[view] === t ? ' active' : '') + '" data-tag="'+ escapeAttr(t) +'">#'+ escapeHTML(t) +'</button>';
+    }).join('');
+  }
+  function toggleTagFilter(view, tag){
+    tagFilters[view] = (tagFilters[view] === tag) ? null : tag;
+    showAllReading = true;
+    renderAll();
   }
 
   function renderEmpty(container, opts){
@@ -943,13 +1025,22 @@ var app = {};
     var query = document.getElementById('readingSearch').value;
     var container = document.getElementById('readingCards');
     var toggleBtn = document.getElementById('toggleAllBtn');
-    var all = filterSort('reading', query);
-    var searching = !!query.trim();
+    var pausedCount = books.filter(function(b){ return b.status === 'paused'; }).length;
+    if(pausedCount === 0) showPaused = false;
+    var statusKey = showPaused ? 'paused' : 'reading';
+    renderTagFilter('reading', statusKey);
+    var pausedBtn = document.getElementById('pausedToggle');
+    pausedBtn.hidden = pausedCount === 0;
+    pausedBtn.textContent = showPaused ? '← กลับไปกำลังอ่าน' : 'พักไว้ (' + pausedCount + ')';
+    pausedBtn.classList.toggle('active', showPaused);
+    document.getElementById('readingSort').value = sortPrefs.reading;
+    var all = filterSort(statusKey, query, sortPrefs.reading, tagFilters.reading);
+    var searching = !!query.trim() || !!tagFilters.reading || showPaused;
     var list = (searching || showAllReading) ? all : all.slice(0, HOME_LIMIT);
 
     if(list.length === 0){
       renderEmpty(container, searching
-        ? { glyph:'🔍', text:'ไม่พบหนังสือที่ตรงกับคำค้นหา', showAdd:false }
+        ? { glyph:'🔍', text:'ไม่พบหนังสือที่ตรงกับตัวกรอง', showAdd:false }
         : { glyph:'📚', text:'ยังไม่มีหนังสือที่กำลังอ่าน เริ่มเพิ่มเล่มแรกกันเลย', showAdd:true });
     } else {
       container.innerHTML = list.map(function(b){ return cardHTML(b,'reading'); }).join('');
@@ -966,9 +1057,11 @@ var app = {};
   function renderHistory(){
     var query = document.getElementById('historySearch').value;
     var container = document.getElementById('historyCards');
-    var list = filterSort('finished', query);
+    renderTagFilter('history', 'finished');
+    document.getElementById('historySort').value = sortPrefs.history;
+    var list = filterSort('finished', query, sortPrefs.history, tagFilters.history);
     if(list.length === 0){
-      renderEmpty(container, query.trim()
+      renderEmpty(container, (query.trim() || tagFilters.history)
         ? { glyph:'🔍', text:'ไม่พบหนังสือที่ตรงกับคำค้นหา', showAdd:false }
         : { glyph:'🌿', text:'ยังไม่มีหนังสือที่อ่านจบ', showAdd:false });
     } else {
@@ -999,6 +1092,21 @@ var app = {};
 
   document.getElementById('readingSearch').addEventListener('input', renderReading);
   document.getElementById('historySearch').addEventListener('input', renderHistory);
+  ['reading','history'].forEach(function(view){
+    document.getElementById(view + 'Sort').addEventListener('change', function(){
+      sortPrefs[view] = this.value;
+      saveSortPrefs();
+      renderAll();
+    });
+    document.getElementById(view + 'TagFilter').addEventListener('click', function(e){
+      var pill = e.target.closest('.tag-pill');
+      if(pill) toggleTagFilter(view, pill.dataset.tag);
+    });
+  });
+  document.getElementById('pausedToggle').addEventListener('click', function(){
+    showPaused = !showPaused;
+    renderAll();
+  });
 
   /* card tap -> open edit / favorite star -> toggle / continue reading */
   function toggleFavorite(id){
@@ -1073,6 +1181,12 @@ var app = {};
   ['readingCards','historyCards'].forEach(function(id){
     var container = document.getElementById(id);
     container.addEventListener('click', function(e){
+      var tagEl = e.target.closest('.tag-chip[data-tag]');
+      if(tagEl){
+        e.stopPropagation();
+        toggleTagFilter(id === 'readingCards' ? 'reading' : 'history', tagEl.dataset.tag);
+        return;
+      }
       var favBtn = e.target.closest('.fav-btn');
       if(favBtn){
         e.stopPropagation();
@@ -1311,7 +1425,7 @@ var app = {};
     if(!book) return;
     editingId = id;
     document.getElementById('editTitleError').classList.remove('show');
-    document.getElementById('editTitleHead').textContent = book.status === 'finished' ? 'อ่านจบแล้ว' : 'กำลังอ่าน';
+    document.getElementById('editTitleHead').textContent = book.status === 'finished' ? 'อ่านจบแล้ว' : (book.status === 'paused' ? 'พักไว้' : 'กำลังอ่าน');
     document.getElementById('editTitle').value = book.title;
 
     editUnitVal = book.progressUnit || "บท";
@@ -1436,6 +1550,7 @@ var app = {};
     save();
     cloud.setBook(book);
     closeEdit();
+    showPaused = (book.status === 'paused');
     renderAll();
     switchView(book.status === 'finished' ? 'history' : 'reading');
   });
