@@ -713,7 +713,6 @@ var app = {};
   var HOME_LIMIT = 5;
   var books = migrate(load());
   var showAllReading = false;
-  save.warned = true; save(); save.warned = false;
 
   function load(){
     try{
@@ -721,19 +720,78 @@ var app = {};
       return raw ? JSON.parse(raw) : [];
     }catch(e){ return []; }
   }
-  function save(){
+  // Covers live in IndexedDB (large quota); localStorage keeps only the small
+  // book data, with "idb:" standing in for a cover stored there.
+  var coverDB = null, coverDBFailed = false;
+  function openCoverDB(){
+    return new Promise(function(resolve){
+      try{
+        var req = indexedDB.open('readlog', 1);
+        req.onupgradeneeded = function(){ req.result.createObjectStore('covers'); };
+        req.onsuccess = function(){ coverDB = req.result; resolve(coverDB); };
+        req.onerror = function(){ coverDBFailed = true; resolve(null); };
+      }catch(e){ coverDBFailed = true; resolve(null); }
+    });
+  }
+  function coverTx(mode, fn){
+    if(!coverDB) return;
     try{
-      localStorage.setItem(STORE_KEY, JSON.stringify(books));
+      var tx = coverDB.transaction('covers', mode);
+      fn(tx.objectStore('covers'));
+    }catch(e){ console.error('cover db error', e); }
+  }
+  var coverDBReady = openCoverDB();
+  function save(){
+    var useIdb = !!coverDB && !coverDBFailed;
+    var slim = books.map(function(b){
+      if(useIdb && b.coverImage && b.coverImage.indexOf('data:') === 0){
+        coverTx('readwrite', function(st){ st.put(b.coverImage, b.id); });
+        var c = Object.assign({}, b); c.coverImage = 'idb:'; return c;
+      }
+      return b;
+    });
+    try{
+      localStorage.setItem(STORE_KEY, JSON.stringify(slim));
       return true;
     }catch(e){
       console.error('save failed', e);
       if(!save.warned){
         save.warned = true;
-        alert('บันทึกในเครื่องไม่สำเร็จ (พื้นที่เต็ม อาจเพราะรูปปกขนาดใหญ่) ข้อมูลล่าสุดอาจไม่ถูกเก็บ ลองใช้ลิงก์ URL รูปแทนการอัปโหลด');
+        alert('บันทึกในเครื่องไม่สำเร็จ (พื้นที่เก็บข้อมูลของเบราว์เซอร์เต็ม) ข้อมูลล่าสุดอาจไม่ถูกเก็บ');
       }
       return false;
     }
   }
+  // Fill in covers from IndexedDB for books loaded with the "idb:" marker.
+  // Cloud sync waits on this so a placeholder never overwrites a real cover.
+  var hydrated = coverDBReady.then(function(){
+    return new Promise(function(resolve){
+      var need = books.some(function(b){ return b.coverImage === 'idb:'; });
+      if(!coverDB){
+        books.forEach(function(b){ if(b.coverImage === 'idb:') b.coverImage = ''; });
+        return resolve();
+      }
+      try{
+        var tx = coverDB.transaction('covers', 'readonly');
+        var st = tx.objectStore('covers');
+        var out = {};
+        var cur = st.openCursor();
+        cur.onsuccess = function(){
+          var c = cur.result;
+          if(c){ out[c.key] = c.value; c.continue(); return; }
+          books.forEach(function(b){
+            if(b.coverImage === 'idb:') b.coverImage = out[b.id] || '';
+          });
+          // drop covers of books that no longer exist
+          var ids = {}; books.forEach(function(b){ ids[b.id] = 1; });
+          var stale = Object.keys(out).filter(function(k){ return !ids[k]; });
+          if(stale.length) coverTx('readwrite', function(w){ stale.forEach(function(k){ w.delete(k); }); });
+          resolve();
+        };
+        cur.onerror = function(){ resolve(); };
+      }catch(e){ resolve(); }
+    });
+  }).then(function(){ renderAll(); });
   function migrate(list){
     return list.map(function(b){
       if(b.progressUnit === undefined){
@@ -780,7 +838,7 @@ var app = {};
 
   /* ---------- rendering ---------- */
   function coverHTML(book){
-    if(book.coverImage){
+    if(book.coverImage && book.coverImage !== 'idb:'){
       return '<img class="cover" src="'+ escapeAttr(book.coverImage) +'" alt="">';
     }
     return '<div class="cover placeholder">📖</div>';
@@ -1257,9 +1315,10 @@ var app = {};
     });
     document.getElementById('editContinueLink').value = book.continueLink || "";
 
-    document.getElementById('editCoverUrl').value = book.coverImage && book.coverImage.indexOf('data:') !== 0 ? book.coverImage : "";
-    editCoverDataUrl = book.coverImage && book.coverImage.indexOf('data:') === 0 ? book.coverImage : "";
-    document.getElementById('editCoverPreview').innerHTML = book.coverImage ? '<img src="'+ escapeAttr(book.coverImage) +'">' : '📖';
+    var curCover = book.coverImage === 'idb:' ? '' : book.coverImage;
+    document.getElementById('editCoverUrl').value = curCover && curCover.indexOf('data:') !== 0 ? curCover : "";
+    editCoverDataUrl = curCover && curCover.indexOf('data:') === 0 ? curCover : "";
+    document.getElementById('editCoverPreview').innerHTML = curCover ? '<img src="'+ escapeAttr(curCover) +'">' : '📖';
     editTags.set(book.tags || []);
     document.getElementById('editSummary').value = book.summary || "";
     renderLinkPreview('editSummaryLinks', book.summary || "");
@@ -1396,6 +1455,7 @@ var app = {};
 
   // Exposes what the (separately-loaded) cloud sync module needs, without
   // that module ever needing direct access to this closure's variables.
+  app.hydrated = hydrated;
   app.getBooks = function(){ return books; };
   app.setBooks = function(arr){ books = arr; };
   app.migrate = migrate;
@@ -1495,7 +1555,7 @@ var app = {};
   // browser, home-screen app) and then synced up to the cloud as if real.
 
   renderAll();
-  app.shrinkCovers();
+  hydrated.then(function(){ app.shrinkCovers(); app.save(); });
 })();
 
 // ---------- cloud sync (Firebase), loaded independently ----------
@@ -1551,6 +1611,7 @@ var app = {};
 
     var currentUser = null;
     var unsubscribeSnapshot = null;
+    var syncToken = 0;
 
     function cloudSetBook(book){
       if(!currentUser) return;
@@ -1597,6 +1658,9 @@ var app = {};
       // latest from the server (not just a replay of local cache).
       setSyncingVisual(true);
       var colRef = collection(fbDb, 'users', user.uid, 'books');
+      var token = ++syncToken;
+      app.hydrated.then(function(){
+      if(token !== syncToken) return;
       unsubscribeSnapshot = onSnapshot(colRef, function(snapshot){
         var cloudBooks = [];
         snapshot.forEach(function(docSnap){ cloudBooks.push(docSnap.data()); });
@@ -1626,8 +1690,10 @@ var app = {};
         console.error('cloud listener error', err);
         setSyncingVisual(false);
       });
+      });
     }
     function stopCloudSync(){
+      syncToken++;
       if(unsubscribeSnapshot){ unsubscribeSnapshot(); unsubscribeSnapshot = null; }
       currentUser = null;
       setSyncingVisual(false);
