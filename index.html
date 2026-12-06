@@ -527,6 +527,11 @@
         <div class="field-hint">เช่น นิยาย, กำลังใจ, ต้องอ่านซ้ำ</div>
       </div>
       <div class="field">
+        <label>ลิงก์อ่านต่อ (ไม่บังคับ)</label>
+        <input type="url" id="addContinueLink" placeholder="วางลิงก์ตอนที่กำลังอ่านอยู่ตอนนี้">
+        <div class="field-hint">ระบบจะขยับเลขบท/เล่ม/หน้าในลิงก์ไปตอนถัดไปให้อัตโนมัติทุกครั้งที่กด "อ่านต่อ" บนการ์ด (ใช้ได้เมื่อลิงก์มีเลขเดียวกับที่ตั้งไว้ด้านบน)</div>
+      </div>
+      <div class="field">
         <label>สรุป/บันทึกเพิ่มเติม (ไม่บังคับ)</label>
         <textarea id="addSummary" rows="3" placeholder="พิมพ์สรุปหรือวางลิงก์ที่นี่..."></textarea>
         <div class="link-preview" id="addSummaryLinks"></div>
@@ -1207,6 +1212,7 @@ var app = {};
     });
     addTags.set([]);
     document.getElementById('addSummary').value = "";
+    document.getElementById('addContinueLink').value = "";
     renderLinkPreview('addSummaryLinks', "");
     addOverlay.classList.add('open');
     setTimeout(function(){ document.getElementById('addTitle').focus(); }, 50);
@@ -1257,7 +1263,7 @@ var app = {};
       favorite: false,
       tags: addTags.get(),
       summary: document.getElementById('addSummary').value.trim(),
-      continueLink: "",
+      continueLink: document.getElementById('addContinueLink').value.trim(),
       continueLinkAtValue: value,
       updatedAt: nowISO()
     };
