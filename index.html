@@ -803,11 +803,15 @@ var app = {};
     }catch(e){ console.error('cover db error', e); }
   }
   var coverDBReady = openCoverDB();
+  var coverWritten = {}; // id -> last cover string written to IndexedDB
   function save(){
     var useIdb = !!coverDB && !coverDBFailed;
     var slim = books.map(function(b){
       if(useIdb && b.coverImage && b.coverImage.indexOf('data:') === 0){
-        coverTx('readwrite', function(st){ st.put(b.coverImage, b.id); });
+        if(coverWritten[b.id] !== b.coverImage){
+          coverWritten[b.id] = b.coverImage;
+          coverTx('readwrite', function(st){ st.put(b.coverImage, b.id); });
+        }
         var c = Object.assign({}, b); c.coverImage = 'idb:'; return c;
       }
       return b;
@@ -826,13 +830,11 @@ var app = {};
   }
   // Fill in covers from IndexedDB for books loaded with the "idb:" marker.
   // Cloud sync waits on this so a placeholder never overwrites a real cover.
+  function clearMarkers(){ books.forEach(function(b){ if(b.coverImage === 'idb:') b.coverImage = ''; }); }
   var hydrated = coverDBReady.then(function(){
     return new Promise(function(resolve){
       var need = books.some(function(b){ return b.coverImage === 'idb:'; });
-      if(!coverDB){
-        books.forEach(function(b){ if(b.coverImage === 'idb:') b.coverImage = ''; });
-        return resolve();
-      }
+      if(!coverDB){ clearMarkers(); return resolve(); }
       try{
         var tx = coverDB.transaction('covers', 'readonly');
         var st = tx.objectStore('covers');
@@ -843,6 +845,8 @@ var app = {};
           if(c){ out[c.key] = c.value; c.continue(); return; }
           books.forEach(function(b){
             if(b.coverImage === 'idb:') b.coverImage = out[b.id] || '';
+            // only skip future writes for covers IndexedDB really holds
+            if(out[b.id] && out[b.id] === b.coverImage) coverWritten[b.id] = b.coverImage;
           });
           // drop covers of books that no longer exist
           var ids = {}; books.forEach(function(b){ ids[b.id] = 1; });
@@ -850,8 +854,8 @@ var app = {};
           if(stale.length) coverTx('readwrite', function(w){ stale.forEach(function(k){ w.delete(k); }); });
           resolve();
         };
-        cur.onerror = function(){ resolve(); };
-      }catch(e){ resolve(); }
+        cur.onerror = function(){ clearMarkers(); resolve(); };
+      }catch(e){ clearMarkers(); resolve(); }
     });
   }).then(function(){ renderAll(); });
   function migrate(list){
@@ -1156,12 +1160,26 @@ var app = {};
     if(!book || !book.continueLink) return;
     window.open(book.continueLink, '_blank', 'noopener,noreferrer');
     pendingContinue = { id: id, fromValue: book.progressValue || 0, setAt: Date.now() };
+    try{ localStorage.setItem('readlogPending', JSON.stringify(pendingContinue)); }catch(e){}
   }
+  function clearPending(){
+    pendingContinue = null;
+    try{ localStorage.removeItem('readlogPending'); }catch(e){}
+  }
+  // The browser may unload this page while the reader is away (common for
+  // home-screen apps), so restore the pending "how many did you read?" prompt.
+  try{
+    var storedPending = JSON.parse(localStorage.getItem('readlogPending') || 'null');
+    if(storedPending && storedPending.id && Date.now() - storedPending.setAt < 1000*60*60*24*3){
+      pendingContinue = storedPending;
+    } else if(storedPending){ localStorage.removeItem('readlogPending'); }
+  }catch(e){}
   function maybeOpenContinueConfirm(){
     if(!pendingContinue) return;
     if(Date.now() - pendingContinue.setAt < 800) return;
+    if(document.getElementById('continueConfirmOverlay').classList.contains('open')) return;
     var book = books.find(function(b){ return b.id === pendingContinue.id; });
-    if(!book){ pendingContinue = null; return; }
+    if(!book){ clearPending(); return; }
     document.getElementById('continueConfirmBookTitle').textContent = book.title;
     document.getElementById('continueConfirmValue').value = 1;
     document.getElementById('continueConfirmOverlay').classList.add('open');
@@ -1181,7 +1199,7 @@ var app = {};
   });
   document.getElementById('continueConfirmSkip').addEventListener('click', function(){
     document.getElementById('continueConfirmOverlay').classList.remove('open');
-    pendingContinue = null;
+    clearPending();
   });
   document.getElementById('continueConfirmSave').addEventListener('click', function(){
     if(!pendingContinue) return;
@@ -1200,7 +1218,7 @@ var app = {};
       renderAll();
     }
     document.getElementById('continueConfirmOverlay').classList.remove('open');
-    pendingContinue = null;
+    clearPending();
   });
   ['readingCards','historyCards'].forEach(function(id){
     var container = document.getElementById(id);
@@ -1601,6 +1619,7 @@ var app = {};
   // Exposes what the (separately-loaded) cloud sync module needs, without
   // that module ever needing direct access to this closure's variables.
   app.hydrated = hydrated;
+  app.checkPending = function(){ if(document.visibilityState === 'visible') maybeOpenContinueConfirm(); };
   app.getBooks = function(){ return books; };
   app.setBooks = function(arr){ books = arr; };
   app.migrate = migrate;
@@ -1700,7 +1719,7 @@ var app = {};
   // browser, home-screen app) and then synced up to the cloud as if real.
 
   renderAll();
-  hydrated.then(function(){ app.shrinkCovers(); app.save(); });
+  hydrated.then(function(){ app.shrinkCovers(); app.save(); app.checkPending(); });
 })();
 
 // ---------- cloud sync (Firebase), loaded independently ----------
@@ -1759,7 +1778,7 @@ var app = {};
     var syncToken = 0;
 
     function cloudSetBook(book){
-      if(!currentUser) return;
+      if(!currentUser || book.coverImage === 'idb:') return;
       try{
         var ref = doc(fbDb, 'users', currentUser.uid, 'books', book.id);
         setDoc(ref, book).catch(function(err){
