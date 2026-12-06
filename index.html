@@ -1830,6 +1830,16 @@ var app = {};
         snapshot.forEach(function(docSnap){ cloudBooks.push(docSnap.data()); });
 
         var currentBooks = app.getBooks();
+        // Snapshots fire again for cache->server confirmation and for our own
+        // writes. If nothing actually differs, leave the screen alone so the
+        // list the person expanded or scrolled doesn't collapse or jump.
+        var sig = function(list){
+          return list.map(function(b){ return b.id + '@' + b.updatedAt; }).sort().join('|');
+        };
+        if(cloudBooks.length > 0 && sig(cloudBooks) === sig(currentBooks)){
+          if(!snapshot.metadata.fromCache) setSyncingVisual(false);
+          return;
+        }
         if(cloudBooks.length === 0 && currentBooks.length > 0){
           currentBooks.forEach(cloudSetBook);
         } else {
@@ -1843,7 +1853,6 @@ var app = {};
           }
           app.save();
           app.shrinkCovers(cloudSetBook);
-          app.resetShowAll();
           app.renderAll();
         }
 
