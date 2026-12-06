@@ -1042,6 +1042,7 @@ var app = {};
     try{ localStorage.setItem('readlogSort', JSON.stringify(sortPrefs)); }catch(e){}
   }
 
+  var NO_TAG = '__none__';
   function filterSort(status, query, sortKey, tag){
     query = (query || "").trim().toLowerCase();
     return books
@@ -1049,6 +1050,7 @@ var app = {};
       .filter(function(b){ return bucketOf(b) === status; })
       .filter(function(b){
         if(!tag) return true;
+        if(tag === NO_TAG) return !(b.tags || []).length;
         return (b.tags || []).indexOf(tag) !== -1;
       })
       .filter(function(b){
@@ -1072,17 +1074,25 @@ var app = {};
   // Tag pills for the current status list; tapping one filters to that tag.
   function renderTagFilter(view, status){
     var el = document.getElementById(view + 'TagFilter');
-    var counts = {};
+    var counts = {}, untagged = 0;
     books.forEach(function(b){
       if(!isVisibleBook(b) || bucketOf(b) !== status) return;
+      if(!(b.tags || []).length) untagged++;
       (b.tags || []).forEach(function(t){ counts[t] = (counts[t] || 0) + 1; });
     });
     var names = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a] || a.localeCompare(b, 'th'); });
-    if(tagFilters[view] && !counts[tagFilters[view]]) tagFilters[view] = null;
-    el.innerHTML = names.map(function(t){
-      return '<button type="button" class="tag-pill' + (tagFilters[view] === t ? ' active' : '') + '" data-tag="'+ escapeAttr(t) +'">#'+ escapeHTML(t) +'</button>';
+    var showNone = untagged > 0 && names.length > 0;
+    var cur = tagFilters[view];
+    if(cur && cur !== NO_TAG && !counts[cur]) tagFilters[view] = cur = null;
+    if(cur === NO_TAG && !showNone) tagFilters[view] = cur = null;
+    var html = names.map(function(t){
+      return '<button type="button" class="tag-pill' + (cur === t ? ' active' : '') + '" data-tag="'+ escapeAttr(t) +'">#'+ escapeHTML(t) +'</button>';
     }).join('');
-    return names.length;
+    if(showNone){
+      html += '<button type="button" class="tag-pill' + (cur === NO_TAG ? ' active' : '') + '" data-tag="'+ NO_TAG +'">ไม่มีแท็ก</button>';
+    }
+    el.innerHTML = html;
+    return names.length + (showNone ? 1 : 0);
   }
   function updateChipRow(view, tagCount, hasPaused){
     document.getElementById(view + 'ChipRow').hidden = !(tagCount || hasPaused);
